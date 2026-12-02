@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"syscall"
@@ -238,13 +239,19 @@ func run(ctx context.Context) error {
 	durationsFirst := flag.Bool("durations-first", false, "the joint network's logits put the duration bins before the token head (non-standard exports)")
 	vadPath := flag.String("vad", filepath.Join(home, ".cache/whispy/silero_vad.onnx"), "path to the silero vad onnx model")
 	transcribePath := flag.String("transcribe", "", "transcribe a 16 kHz mono WAV or AU file and exit")
+	keywordsPath := flag.String("keywords", filepath.Join(home, ".config/whispy/keywords.txt"), "path to a file of keywords to boost, one per line")
+	keywordBoost := flag.Float64("keyword-boost", 12, "largest logit bonus for a keyword token; 0 turns boosting off")
 	flag.Parse()
 
 	replacer, err := loadReplacer(*replacerPath)
 	if err != nil {
 		return err
 	}
-	replacers := []textReplacer{filler.Filler{}, replacer, words2num.Words2Num{}, multiplier.Multiplier{}, timetext.Time{}}
+	keywords, err := loadKeywords(*keywordsPath)
+	if err != nil {
+		return err
+	}
+	replacers := []textReplacer{filler.Filler{}, replacer, newKeywordCase(keywords), words2num.Words2Num{}, multiplier.Multiplier{}, timetext.Time{}}
 
 	parakeetModel, err := parakeet.New(parakeet.Config{
 		Dir:            *modelDir,
@@ -254,6 +261,8 @@ func run(ctx context.Context) error {
 		DurationsFirst: *durationsFirst,
 		Properties:     compileProperties(*properties),
 		CacheDir:       compileCacheDir(),
+		Keywords:       keywords,
+		KeywordBoost:   float32(*keywordBoost),
 	})
 	if err != nil {
 		return serr.Wrap(err)
@@ -566,6 +575,59 @@ func pasteMode(class string) bool {
 	return strings.HasPrefix(class, "firefox") ||
 		strings.HasPrefix(class, "chromium") ||
 		strings.HasPrefix(class, "brave")
+}
+
+// loadKeywords reads the keywords file, one keyword per line. The file is
+// optional, and blank lines and lines starting with # are skipped.
+func loadKeywords(path string) ([]string, error) {
+	if path == "" {
+		return nil, nil
+	}
+	data, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, serr.Errorf("read keywords %q: %w", path, err)
+	}
+	var keywords []string
+	for _, line := range strings.Split(string(data), "\n") {
+		line = strings.TrimSpace(line)
+		if line != "" && !strings.HasPrefix(line, "#") {
+			keywords = append(keywords, line)
+		}
+	}
+	return keywords, nil
+}
+
+// keywordCase writes each keyword the way the keywords file spells it. The
+// decoder matches keywords ignoring case, so a boosted "omarchy" comes out
+// with whatever casing the model's pieces had. A keyword written all in lower
+// case is left alone, so "egress" can still open a sentence as "Egress".
+type keywordCase []struct {
+	re   *regexp.Regexp
+	word string
+}
+
+func newKeywordCase(keywords []string) keywordCase {
+	var k keywordCase
+	for _, w := range keywords {
+		if w == strings.ToLower(w) {
+			continue
+		}
+		k = append(k, struct {
+			re   *regexp.Regexp
+			word string
+		}{regexp.MustCompile(`(?i)\b` + regexp.QuoteMeta(w) + `\b`), w})
+	}
+	return k
+}
+
+func (k keywordCase) Replace(s string) string {
+	for _, kw := range k {
+		s = kw.re.ReplaceAllLiteralString(s, kw.word)
+	}
+	return s
 }
 
 func loadReplacer(path string) (*strings.Replacer, error) {

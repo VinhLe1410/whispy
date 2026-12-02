@@ -89,6 +89,12 @@ type Config struct {
 	// other than the CPU, so the next start reads them back instead of
 	// compiling again. Empty leaves caching to Properties.
 	CacheDir string
+	// Keywords are words the decoder leans towards (see booster), such as
+	// names and jargon the model does not know. Matching ignores case.
+	Keywords []string
+	// KeywordBoost is the largest bonus a keyword token gets on its logit.
+	// Zero turns boosting off.
+	KeywordBoost float32
 }
 
 // Result is a transcription.
@@ -134,6 +140,9 @@ type Model struct {
 	decoder   *component
 	joint     *component
 	tokenizer *tokenizer
+	// booster leans greedy decoding towards Config.Keywords; nil when there
+	// are none.
+	booster *booster
 
 	preprocWindow  int
 	preprocLenType openvino.ElementType
@@ -205,6 +214,7 @@ func New(cfg Config) (*Model, error) {
 	m := &Model{
 		core:            core,
 		tokenizer:       tok,
+		booster:         newBooster(tok, cfg.Keywords, cfg.KeywordBoost),
 		blankID:         tok.blankID,
 		durationBins:    bins,
 		durationsFirst:  cfg.DurationsFirst,
@@ -848,6 +858,9 @@ func (m *Model) runDecoder(
 
 	var tokens []int
 	var timings []tokenTiming
+	// boostState is where the transcript is in the keywords, starting fresh
+	// with each window like the predictor does.
+	boostState := 0
 
 	// runDecoderStep runs the predictor LSTM for lastToken.
 	runDecoderStep := func() error {
@@ -891,6 +904,9 @@ func (m *Model) runDecoder(
 			return 0, 0, serr.Errorf("parakeet: joint logits too small: %d", len(logits))
 		}
 		token := argmax(logits[tokensOffset : tokensOffset+m.blankID+1])
+		if m.booster != nil {
+			token = m.booster.pick(logits[tokensOffset:tokensOffset+m.blankID+1], boostState, token)
+		}
 		durationBin := argmax(logits[durationsOffset : durationsOffset+len(m.durationBins)])
 		return token, m.durationBins[durationBin], nil
 	}
@@ -910,6 +926,9 @@ func (m *Model) runDecoder(
 			}
 			emitted := token != m.blankID && !m.tokenizer.isControl(token)
 			if emitted {
+				if m.booster != nil {
+					boostState = m.booster.advance(boostState, token)
+				}
 				tokens = append(tokens, token)
 				timings = append(timings, tokenTiming{
 					token: token, frame: frame * m.melPerEncoderFrame,
@@ -948,6 +967,9 @@ func (m *Model) runDecoder(
 				return nil, nil, err
 			}
 			if token != m.blankID && !m.tokenizer.isControl(token) {
+				if m.booster != nil {
+					boostState = m.booster.advance(boostState, token)
+				}
 				tokens = append(tokens, token)
 				timings = append(timings, tokenTiming{
 					token: token, frame: lastFrame * m.melPerEncoderFrame,

@@ -33,15 +33,19 @@ through it; the VAD is pure Go.
 ## Text
 
 Transcript text runs through a pipeline of `textReplacer` values, in order:
-`filler`, the `-replacer` CSV, `words2num`, `multiplier`, then `timetext`.
+`filler`, the `-replacer` CSV, the keyword casing fix, `words2num`,
+`multiplier`, then `timetext`.
 
 `filler` drops whole-word hesitations ("um", "uh", "hmm", "mm-hmm"), which
 Parakeet transcribes on purpose. A full stop the filler carried moves to the
 word before it, and a filler that opened a sentence hands its capital on.
 
-`-transcribe` uses the same pipeline as the daemon, so a file comes out the way
-a dictation would be typed. `casualText` stays outside the pipeline and applies
-only to WhatsApp.
+Keywords from `-keywords` (one per line) are boosted in the decoder (see
+`parakeet/boost.go`) and then written in the file's spelling by the casing
+fix; a keyword written all in lower case keeps the model's casing. `-transcribe`
+uses the same pipeline as the daemon, so a file comes out the way a dictation
+would be typed. `casualText` stays outside the pipeline and applies only to
+WhatsApp.
 
 `multiplier` deliberately runs after `words2num` too: a scale word that was
 part of a number is digits by then, so it only sees the bare ones. That is what
