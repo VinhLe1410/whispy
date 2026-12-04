@@ -179,7 +179,7 @@ func signalEnd(end chan struct{}) {
 // capture ends instead. Thirty seconds is the endpointer's bound on a speaker
 // who never stops; this is the bound on a capture that keeps going in pieces,
 // and on a dictation capture, which the VAD does not watch at all.
-const maxCaptureSeconds = 60
+const maxCaptureSeconds = 120
 
 // maxCaptureSamples is maxCaptureSeconds of audio at the capture rate.
 const maxCaptureSamples = maxCaptureSeconds * audio.SampleRate
